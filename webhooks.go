@@ -364,11 +364,15 @@ var (
 	// ErrWebhookInvalidSignature is returned when no provided signature matches
 	// the one computed from the signing secret.
 	ErrWebhookInvalidSignature = errors.New("loops: webhook signature verification failed")
-	// ErrWebhookTimestampOutOfTolerance is returned when timestamp tolerance is
-	// enabled via [WithWebhookTimestampTolerance] and the webhook-timestamp is
-	// too far from now.
+	// ErrWebhookTimestampOutOfTolerance is returned when the webhook-timestamp
+	// is too far from now. See [WithWebhookTimestampTolerance].
 	ErrWebhookTimestampOutOfTolerance = errors.New("loops: webhook timestamp outside tolerance")
 )
+
+// DefaultWebhookTimestampTolerance is the maximum difference between the
+// webhook-timestamp and the current time that [VerifyWebhook] and
+// [VerifyWebhookSignature] accept by default.
+const DefaultWebhookTimestampTolerance = 5 * time.Minute
 
 type webhookVerifyConfig struct {
 	tolerance time.Duration
@@ -378,10 +382,10 @@ type webhookVerifyConfig struct {
 // WebhookVerifyOption configures [VerifyWebhook] and [VerifyWebhookSignature].
 type WebhookVerifyOption func(*webhookVerifyConfig)
 
-// WithWebhookTimestampTolerance enables replay protection: the webhook-timestamp
-// must be within d of the current time or verification fails with
-// [ErrWebhookTimestampOutOfTolerance]. Disabled by default, matching Loops'
-// reference implementation, which verifies only the signature.
+// WithWebhookTimestampTolerance sets the replay protection window: the
+// webhook-timestamp must be within d of the current time or verification fails
+// with [ErrWebhookTimestampOutOfTolerance]. The default is
+// [DefaultWebhookTimestampTolerance].
 func WithWebhookTimestampTolerance(d time.Duration) WebhookVerifyOption {
 	return func(c *webhookVerifyConfig) { c.tolerance = d }
 }
@@ -394,9 +398,10 @@ func withWebhookNow(now func() time.Time) WebhookVerifyOption {
 // VerifyWebhook verifies the signature of an incoming Loops webhook request
 // using the endpoint signing secret from the Loops dashboard (the value shown
 // with a "whsec_" prefix). It reads the webhook-id, webhook-timestamp, and
-// webhook-signature headers from header and returns nil when the signature is
-// valid. body must be the exact raw request bytes, read before any JSON
-// decoding.
+// webhook-signature headers from header and returns nil when a "v1" signature
+// is valid and the timestamp is within the tolerance (see
+// [WithWebhookTimestampTolerance]). body must be the exact raw request bytes,
+// read before any JSON decoding.
 func VerifyWebhook(secret string, header http.Header, body []byte, opts ...WebhookVerifyOption) error {
 	return VerifyWebhookSignature(
 		secret,
@@ -411,7 +416,7 @@ func VerifyWebhook(secret string, header http.Header, body []byte, opts ...Webho
 // VerifyWebhookSignature is the header-agnostic form of [VerifyWebhook] for
 // callers that read the signature headers themselves.
 func VerifyWebhookSignature(secret, webhookID, webhookTimestamp, webhookSignature string, body []byte, opts ...WebhookVerifyOption) error {
-	cfg := webhookVerifyConfig{now: time.Now}
+	cfg := webhookVerifyConfig{tolerance: DefaultWebhookTimestampTolerance, now: time.Now}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -433,12 +438,7 @@ func VerifyWebhookSignature(secret, webhookID, webhookTimestamp, webhookSignatur
 		return ErrWebhookInvalidSignature
 	}
 
-	if cfg.tolerance > 0 {
-		if err := checkWebhookTimestamp(webhookTimestamp, cfg.now(), cfg.tolerance); err != nil {
-			return err
-		}
-	}
-	return nil
+	return checkWebhookTimestamp(webhookTimestamp, cfg.now(), cfg.tolerance)
 }
 
 // webhookSigningKey derives the HMAC key from the signing secret. Loops secrets
@@ -459,13 +459,13 @@ func webhookSigningKey(secret string) ([]byte, error) {
 	return key, nil
 }
 
-// webhookSignatureMatches reports whether any space-separated "version,sig"
-// entry in the header carries the expected signature. The comparison is
-// constant-time.
+// webhookSignatureMatches reports whether any space-separated "v1,sig" entry
+// in the header carries the expected signature. Entries with a different
+// version are ignored. The comparison is constant-time.
 func webhookSignatureMatches(header string, expected []byte) bool {
 	for _, part := range strings.Fields(header) {
-		_, sig, ok := strings.Cut(part, ",")
-		if !ok {
+		version, sig, ok := strings.Cut(part, ",")
+		if !ok || version != "v1" {
 			continue
 		}
 		got, err := base64.StdEncoding.DecodeString(sig)

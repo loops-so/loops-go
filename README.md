@@ -218,7 +218,7 @@ defer resp.Body.Close()
 
 ## Webhooks
 
-Loops delivers signed events to your configured endpoint. `VerifyWebhook` checks the `webhook-id`, `webhook-timestamp`, and `webhook-signature` headers against your dashboard signing secret (the `whsec_…` value), and `ParseWebhook` decodes the raw body into a typed event.
+Loops delivers signed events to your configured endpoint. `VerifyWebhook` checks the `webhook-id`, `webhook-timestamp`, and `webhook-signature` headers against your dashboard signing secret (the `whsec_…` value) and rejects a delivery whose timestamp is more than 5 minutes from the current time, and `ParseWebhook` decodes the raw body into a typed event.
 
 Read the raw request body **before** any JSON decoding — the signature is computed over the exact bytes.
 
@@ -254,7 +254,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-Pass `loops.WithWebhookTimestampTolerance(5*time.Minute)` to `VerifyWebhook` to also reject stale deliveries (replay protection); it is off by default.
+The timestamp check prevents the replay of a captured delivery. Pass `loops.WithWebhookTimestampTolerance(d)` to `VerifyWebhook` to change the window.
 
 ## License
 
