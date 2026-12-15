@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -137,22 +139,33 @@ func TestVerifyWebhookSignature(t *testing.T) {
 	ts := "1734425918"
 	body := []byte(`{"eventName":"testing.testEvent"}`)
 	sig := signWebhook(rawKey, id, ts, body)
+	atTS := withWebhookNow(func() time.Time { return time.Unix(1734425918, 0) })
 
 	t.Run("valid", func(t *testing.T) {
-		if err := VerifyWebhookSignature(secret, id, ts, sig, body); err != nil {
+		if err := VerifyWebhookSignature(secret, id, ts, sig, body, atTS); err != nil {
 			t.Fatalf("valid signature rejected: %v", err)
 		}
 	})
 
 	t.Run("multiple signatures, one valid", func(t *testing.T) {
 		multi := "v1,AAAA " + sig
-		if err := VerifyWebhookSignature(secret, id, ts, multi, body); err != nil {
+		if err := VerifyWebhookSignature(secret, id, ts, multi, body, atTS); err != nil {
 			t.Fatalf("rejected header with a valid signature among others: %v", err)
 		}
 	})
 
+	t.Run("version other than v1", func(t *testing.T) {
+		for _, version := range []string{"v0", "v2", ""} {
+			other := version + strings.TrimPrefix(sig, "v1")
+			err := VerifyWebhookSignature(secret, id, ts, other, body, atTS)
+			if !errors.Is(err, ErrWebhookInvalidSignature) {
+				t.Fatalf("version %q: err = %v, want ErrWebhookInvalidSignature", version, err)
+			}
+		}
+	})
+
 	t.Run("tampered body", func(t *testing.T) {
-		err := VerifyWebhookSignature(secret, id, ts, sig, []byte(`{"eventName":"tampered"}`))
+		err := VerifyWebhookSignature(secret, id, ts, sig, []byte(`{"eventName":"tampered"}`), atTS)
 		if !errors.Is(err, ErrWebhookInvalidSignature) {
 			t.Fatalf("err = %v, want ErrWebhookInvalidSignature", err)
 		}
@@ -160,14 +173,14 @@ func TestVerifyWebhookSignature(t *testing.T) {
 
 	t.Run("wrong secret", func(t *testing.T) {
 		other := "whsec_" + base64.StdEncoding.EncodeToString([]byte("different-key"))
-		err := VerifyWebhookSignature(other, id, ts, sig, body)
+		err := VerifyWebhookSignature(other, id, ts, sig, body, atTS)
 		if !errors.Is(err, ErrWebhookInvalidSignature) {
 			t.Fatalf("err = %v, want ErrWebhookInvalidSignature", err)
 		}
 	})
 
 	t.Run("missing headers", func(t *testing.T) {
-		err := VerifyWebhookSignature(secret, "", ts, sig, body)
+		err := VerifyWebhookSignature(secret, "", ts, sig, body, atTS)
 		if !errors.Is(err, ErrWebhookMissingHeaders) {
 			t.Fatalf("err = %v, want ErrWebhookMissingHeaders", err)
 		}
@@ -175,7 +188,7 @@ func TestVerifyWebhookSignature(t *testing.T) {
 
 	t.Run("secret without prefix", func(t *testing.T) {
 		raw := base64.StdEncoding.EncodeToString(rawKey)
-		if err := VerifyWebhookSignature(raw, id, ts, sig, body); err != nil {
+		if err := VerifyWebhookSignature(raw, id, ts, sig, body, atTS); err != nil {
 			t.Fatalf("unprefixed secret rejected: %v", err)
 		}
 	})
@@ -185,7 +198,7 @@ func TestVerifyWebhook_Header(t *testing.T) {
 	rawKey := []byte("key-bytes")
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(rawKey)
 	id := "msg_2"
-	ts := "1734425918"
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	body := []byte(`{"eventName":"email.opened"}`)
 
 	h := http.Header{}
@@ -227,10 +240,41 @@ func TestVerifyWebhook_TimestampTolerance(t *testing.T) {
 		}
 	})
 
-	t.Run("stale allowed when tolerance disabled", func(t *testing.T) {
-		sig := signWebhook(rawKey, id, stale, body)
-		if err := VerifyWebhookSignature(secret, id, stale, sig, body); err != nil {
-			t.Fatalf("stale timestamp rejected with tolerance disabled: %v", err)
+	t.Run("default tolerance", func(t *testing.T) {
+		for ts, wantErr := range map[string]bool{
+			"1999999700": false,
+			"1999999699": true,
+			"2000000300": false,
+			"2000000301": true,
+		} {
+			sig := signWebhook(rawKey, id, ts, body)
+			err := VerifyWebhookSignature(secret, id, ts, sig, body, withWebhookNow(fixedNow))
+			if got := errors.Is(err, ErrWebhookTimestampOutOfTolerance); got != wantErr {
+				t.Fatalf("timestamp %s: err = %v, want out of tolerance = %v", ts, err, wantErr)
+			}
+		}
+	})
+
+	t.Run("zero tolerance does not disable the check", func(t *testing.T) {
+		for ts, wantErr := range map[string]bool{
+			fresh:        false,
+			"1999999999": true,
+			stale:        true,
+		} {
+			sig := signWebhook(rawKey, id, ts, body)
+			err := VerifyWebhookSignature(secret, id, ts, sig, body,
+				WithWebhookTimestampTolerance(0), withWebhookNow(fixedNow))
+			if got := errors.Is(err, ErrWebhookTimestampOutOfTolerance); got != wantErr {
+				t.Fatalf("timestamp %s: err = %v, want out of tolerance = %v", ts, err, wantErr)
+			}
+		}
+	})
+
+	t.Run("timestamp is not a number", func(t *testing.T) {
+		sig := signWebhook(rawKey, id, "soon", body)
+		err := VerifyWebhookSignature(secret, id, "soon", sig, body, withWebhookNow(fixedNow))
+		if err == nil {
+			t.Fatal("non-numeric timestamp accepted")
 		}
 	})
 }
