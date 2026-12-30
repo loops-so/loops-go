@@ -14,19 +14,23 @@
 //	    EventName: "signup",
 //	})
 //
-// Requests to 429 and 5xx responses are retried automatically with
-// exponential backoff and jitter. API errors are returned as [*APIError]
-// and can be inspected with [errors.As].
+// Requests that time out or get a 429 or 5xx response are retried
+// automatically with exponential backoff and jitter. API errors are returned
+// as [*APIError] and can be inspected with [errors.As].
 package loops
 
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -72,6 +76,12 @@ type APIError struct {
 func (e *APIError) Error() string {
 	return e.Message
 }
+
+// ErrSendUnconfirmed is wrapped by the error from [Client.SendEvent] and
+// [Client.SendTransactional] when no attempt succeeded but at least one may
+// have reached the API: it got a 5xx response, timed out, was canceled or lost
+// its connection. Check before sending again. The last error is also wrapped.
+var ErrSendUnconfirmed = errors.New("the send may have gone through, check before sending it again")
 
 // Client is a Loops API client. Construct one with [NewClient]. A Client is
 // safe for concurrent use by multiple goroutines.
@@ -184,30 +194,80 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (*http.R
 	return c.do(req)
 }
 
+// send runs req with an idempotency key, generating one when key is blank, so
+// that every attempt of one call shares a key.
+func (c *Client) send(req *http.Request, key string) error {
+	if err := req.Context().Err(); err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	key = strings.Trim(key, " \t")
+	if key == "" {
+		key = cryptorand.Text()
+	}
+	req.Header.Set("Idempotency-Key", key)
+
+	// With GetBody set, net/http may resend the request on its own after the
+	// API has read it, and doAttempts would not see that attempt.
+	getBody := req.GetBody
+	req.GetBody = nil
+
+	resp, unconfirmed, err := c.doAttempts(req, getBody)
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return nil
+		}
+		err = errorFromResponse(resp)
+	}
+	if unconfirmed {
+		return fmt.Errorf("%w: %w", ErrSendUnconfirmed, err)
+	}
+	return err
+}
+
 func (c *Client) do(req *http.Request) (*http.Response, error) {
+	resp, _, err := c.doAttempts(req, req.GetBody)
+	return resp, err
+}
+
+// mayHaveReachedAPI reports whether a failed attempt leaves open that the API
+// processed the request. A failure to connect does not.
+func mayHaveReachedAPI(resp *http.Response, err error) bool {
+	if err == nil {
+		return resp.StatusCode >= 500
+	}
+	var opErr *net.OpError
+	return !errors.As(err, &opErr) || opErr.Op != "dial"
+}
+
+// doAttempts runs req with retries, using getBody to reset the body. The bool
+// reports whether mayHaveReachedAPI was true for any attempt.
+func (c *Client) doAttempts(req *http.Request, getBody func() (io.ReadCloser, error)) (*http.Response, bool, error) {
 	var (
-		resp *http.Response
-		err  error
+		resp    *http.Response
+		reached bool
+		err     error
 	)
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			delay := time.Duration(1<<(attempt-1)) * baseDelay
 			jitter := time.Duration(rand.Int64N(int64(delay / 2)))
 			if err := sleep(req.Context(), delay+jitter); err != nil {
-				return nil, fmt.Errorf("request failed: %w", err)
+				return nil, reached, fmt.Errorf("request failed: %w", err)
 			}
-			if req.GetBody != nil {
-				body, err := req.GetBody()
+			if getBody != nil {
+				body, err := getBody()
 				if err != nil {
-					return nil, fmt.Errorf("failed to reset request body: %w", err)
+					return nil, reached, fmt.Errorf("failed to reset request body: %w", err)
 				}
 				req.Body = body
 			}
 		}
 		resp, err = c.httpClient.Do(req)
+		reached = reached || mayHaveReachedAPI(resp, err)
 		if err != nil {
 			if req.Context().Err() != nil {
-				return nil, fmt.Errorf("request failed: %w", err)
+				return nil, reached, fmt.Errorf("request failed: %w", err)
 			}
 			continue
 		}
@@ -215,16 +275,16 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 			if c.logger != nil {
 				c.logResponse(resp)
 			}
-			return resp, nil
+			return resp, reached, nil
 		}
 		if attempt < maxRetries {
 			resp.Body.Close()
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
+		return nil, reached, fmt.Errorf("request failed: %w", err)
 	}
-	return resp, nil
+	return resp, reached, nil
 }
 
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {

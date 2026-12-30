@@ -33,8 +33,10 @@ type Attachment struct {
 // recipient. DataVariables populates the template's variables. If
 // AddToAudience is true, the recipient is also added to your audience.
 //
-// If IdempotencyKey is set, it is sent as the Idempotency-Key HTTP header so
-// the send can be safely retried without duplication.
+// IdempotencyKey is sent as the Idempotency-Key HTTP header, and the API
+// rejects a key it has seen in the last 24 hours. When blank, a key is
+// generated for each call and shared by its automatic retries. Set your own to
+// also cover calls you repeat yourself.
 type SendTransactionalRequest struct {
 	Email           string         `json:"email"`
 	TransactionalID string         `json:"transactionalId"`
@@ -56,21 +58,8 @@ func (c *Client) SendTransactional(ctx context.Context, req SendTransactionalReq
 	if err != nil {
 		return err
 	}
-	if req.IdempotencyKey != "" {
-		httpReq.Header.Set("Idempotency-Key", req.IdempotencyKey)
-	}
 
-	resp, err := c.do(httpReq)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return errorFromResponse(resp)
-	}
-
-	return nil
+	return c.send(httpReq, req.IdempotencyKey)
 }
 
 // ListTransactional returns a single page of transactional email templates

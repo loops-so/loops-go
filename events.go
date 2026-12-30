@@ -14,8 +14,10 @@ import (
 // required. EventProperties are sent alongside the event; ContactProperties
 // are merged onto the contact at the same time.
 //
-// If IdempotencyKey is set, it is sent as the Idempotency-Key HTTP header so
-// the event can be safely retried without duplication.
+// IdempotencyKey is sent as the Idempotency-Key HTTP header, and the API
+// rejects a key it has seen in the last 24 hours. When blank, a key is
+// generated for each call and shared by its automatic retries. Set your own to
+// also cover calls you repeat yourself.
 type SendEventRequest struct {
 	Email             string          `json:"-"`
 	UserID            string          `json:"-"`
@@ -57,19 +59,6 @@ func (c *Client) SendEvent(ctx context.Context, req SendEventRequest) error {
 	if err != nil {
 		return err
 	}
-	if req.IdempotencyKey != "" {
-		httpReq.Header.Set("Idempotency-Key", req.IdempotencyKey)
-	}
 
-	resp, err := c.do(httpReq)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return errorFromResponse(resp)
-	}
-
-	return nil
+	return c.send(httpReq, req.IdempotencyKey)
 }

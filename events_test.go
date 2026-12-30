@@ -240,7 +240,7 @@ func TestSendEvent_IdempotencyKey(t *testing.T) {
 			wantHeader:     "my-key-123",
 		},
 		{
-			name:           "omits header when empty",
+			name:           "generates a key when empty",
 			idempotencyKey: "",
 			wantHeader:     "",
 		},
@@ -266,7 +266,10 @@ func TestSendEvent_IdempotencyKey(t *testing.T) {
 				IdempotencyKey: tt.idempotencyKey,
 			})
 
-			if gotHeader != tt.wantHeader {
+			if gotHeader == "" {
+				t.Error("Idempotency-Key header should always be set")
+			}
+			if tt.wantHeader != "" && gotHeader != tt.wantHeader {
 				t.Errorf("Idempotency-Key header = %q, want %q", gotHeader, tt.wantHeader)
 			}
 			if _, ok := body["idempotencyKey"]; ok {

@@ -92,7 +92,7 @@ if err := client.SendEvent(ctx, req); err != nil {
 
 ## Retries
 
-Requests are automatically retried with exponential backoff and jitter on `429` and `5xx` responses (up to 2 retries).
+Requests are automatically retried with exponential backoff and jitter on timeouts, `429` and `5xx` responses (up to 2 retries).
 
 ## Cancellation and deadlines
 
@@ -109,7 +109,15 @@ The HTTP client timeout (5 seconds by default, see `WithHTTPClient`) applies to 
 
 ## Idempotency
 
-`SendEvent` and `SendTransactional` accept an `IdempotencyKey` field, which is sent as the `Idempotency-Key` header.
+`SendEvent` and `SendTransactional` send an `Idempotency-Key` header with every request, and the API rejects a key it has seen in the last 24 hours. If you leave `IdempotencyKey` blank, the client generates a key for each call and reuses it for that call's automatic retries. Set your own key to also cover calls you repeat yourself. `Client.Do` does not add a key.
+
+If no attempt succeeds but one may have reached the API (it got a `5xx`, timed out, was canceled or lost its connection), the error wraps `loops.ErrSendUnconfirmed`. The send may or may not have gone through, so check before sending it again. The last error is wrapped too, so `errors.As` and `errors.Is` still work.
+
+```go
+if errors.Is(err, loops.ErrSendUnconfirmed) {
+    log.Printf("send not confirmed: %v", err)
+}
+```
 
 ## Pagination
 
