@@ -136,6 +136,36 @@ func TestErrorFromResponse(t *testing.T) {
 			wantMessage: "error field",
 		},
 		{
+			name:        "reads message next to an error object",
+			statusCode:  http.StatusNotFound,
+			body:        `{"success":false,"message":"message field","error":{"path":"id","message":"error detail"}}`,
+			wantMessage: "message field",
+		},
+		{
+			name:        "reads message inside an error object",
+			statusCode:  http.StatusBadRequest,
+			body:        `{"success":false,"error":{"path":"id","message":"error detail"}}`,
+			wantMessage: "error detail",
+		},
+		{
+			name:        "reads message next to a null error",
+			statusCode:  http.StatusBadRequest,
+			body:        `{"error":null,"message":"message field"}`,
+			wantMessage: "message field",
+		},
+		{
+			name:        "falls back to generic when error object has no message",
+			statusCode:  http.StatusBadRequest,
+			body:        `{"error":{"reason":"not sendable"}}`,
+			wantMessage: "unexpected status: 400",
+		},
+		{
+			name:        "falls back to generic when body is not JSON",
+			statusCode:  http.StatusBadGateway,
+			body:        `<html>Bad Gateway</html>`,
+			wantMessage: "unexpected status: 502",
+		},
+		{
 			name:        "falls back to generic when body is empty",
 			statusCode:  http.StatusBadRequest,
 			body:        ``,
@@ -166,6 +196,9 @@ func TestErrorFromResponse(t *testing.T) {
 			apiErr := errorFromResponse(resp)
 			if apiErr.Message != tt.wantMessage {
 				t.Errorf("Message = %q, want %q", apiErr.Message, tt.wantMessage)
+			}
+			if apiErr.StatusCode != tt.statusCode {
+				t.Errorf("StatusCode = %d, want %d", apiErr.StatusCode, tt.statusCode)
 			}
 		})
 	}

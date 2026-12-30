@@ -120,15 +120,22 @@ func NewClient(apiKey string, opts ...Option) *Client {
 
 func errorFromResponse(resp *http.Response) *APIError {
 	var body struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
-		if body.Error != "" {
-			return &APIError{StatusCode: resp.StatusCode, Message: body.Error}
+		var text string
+		if json.Unmarshal(body.Error, &text) == nil && text != "" {
+			return &APIError{StatusCode: resp.StatusCode, Message: text}
 		}
 		if body.Message != "" {
 			return &APIError{StatusCode: resp.StatusCode, Message: body.Message}
+		}
+		var detail struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(body.Error, &detail) == nil && detail.Message != "" {
+			return &APIError{StatusCode: resp.StatusCode, Message: detail.Message}
 		}
 	}
 	return &APIError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status: %d", resp.StatusCode)}
