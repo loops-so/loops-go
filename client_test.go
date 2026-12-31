@@ -136,6 +136,12 @@ func TestErrorFromResponse(t *testing.T) {
 			wantMessage: "error field",
 		},
 		{
+			name:        "reads message when error is an object",
+			statusCode:  http.StatusBadRequest,
+			body:        `{"success":false,"message":"Missing required data variable(s): confirmationUrl","error":{"path":"dataVariables","message":"Missing required data variable(s): confirmationUrl"},"transactionalId":"abc123"}`,
+			wantMessage: "Missing required data variable(s): confirmationUrl",
+		},
+		{
 			name:        "falls back to generic when body is empty",
 			statusCode:  http.StatusBadRequest,
 			body:        ``,

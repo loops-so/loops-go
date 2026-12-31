@@ -120,12 +120,14 @@ func NewClient(apiKey string, opts ...Option) *Client {
 
 func errorFromResponse(resp *http.Response) *APIError {
 	var body struct {
-		Error   string `json:"error"`
+		// A string on most endpoints, but an object on some failures, such as
+		// those of POST /transactional. Message is set in that case.
+		Error   any    `json:"error"`
 		Message string `json:"message"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
-		if body.Error != "" {
-			return &APIError{StatusCode: resp.StatusCode, Message: body.Error}
+		if msg, ok := body.Error.(string); ok && msg != "" {
+			return &APIError{StatusCode: resp.StatusCode, Message: msg}
 		}
 		if body.Message != "" {
 			return &APIError{StatusCode: resp.StatusCode, Message: body.Message}
